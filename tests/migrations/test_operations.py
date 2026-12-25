@@ -3072,6 +3072,47 @@ class OperationTests(OperationTestBase):
             operation.database_forwards(app_label, editor, project_state, new_state)
 
     @skipUnlessDBFeature("supports_foreign_keys")
+    def test_alter_field_referenced_unique_column_rename(self):
+        app_label = "test_alflrename"
+        project_state = self.set_up_test_model(
+            app_label, second_model=True, third_model=True
+        )
+        project_state = self.apply_operations(
+            app_label,
+            project_state,
+            operations=[
+                migrations.AddField("Pony", "stable", models.IntegerField(unique=True)),
+                migrations.AddField(
+                    "Van",
+                    "pony",
+                    models.ForeignKey("Pony", models.CASCADE, to_field="stable"),
+                ),
+            ],
+        )
+        Stable = project_state.apps.get_model(app_label, "Stable")
+        Pony = project_state.apps.get_model(app_label, "Pony")
+        Van = project_state.apps.get_model(app_label, "Van")
+        stable = Stable.objects.create(pk=42)
+        pony = Pony.objects.create(stable=stable.pk, weight=100)
+        Van.objects.create(pony=pony)
+        operations = [
+            migrations.AlterField(
+                "Pony", "stable", models.OneToOneField("Stable", models.CASCADE)
+            ),
+        ]
+        new_state = self.apply_operations(app_label, project_state.clone(), operations)
+        self.assertFKExists(
+            Van._meta.db_table, ["pony_id"], (Pony._meta.db_table, "stable_id")
+        )
+        NewVan = new_state.apps.get_model(app_label, "Van")
+        self.assertEqual(NewVan.objects.get().pony.stable_id, stable.pk)
+        self.unapply_operations(app_label, project_state, operations)
+        self.assertFKExists(
+            Van._meta.db_table, ["pony_id"], (Pony._meta.db_table, "stable")
+        )
+        self.assertEqual(Van.objects.get().pony.stable, stable.pk)
+
+    @skipUnlessDBFeature("supports_foreign_keys")
     def test_alter_field_reloads_state_on_fk_with_to_field_target_type_change(self):
         app_label = "test_alflrsfkwtflttc"
         project_state = self.apply_operations(

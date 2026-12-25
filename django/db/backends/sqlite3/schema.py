@@ -78,7 +78,13 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
         return self.quote_value(value)
 
     def _remake_table(
-        self, model, create_field=None, delete_field=None, alter_fields=None
+        self,
+        model,
+        create_field=None,
+        delete_field=None,
+        alter_fields=None,
+        *,
+        rename_sql=None,
     ):
         """
         Shortcut to transform a model from old_model into new_model
@@ -263,6 +269,11 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
             )
         )
 
+        # Let SQLite update incoming foreign keys before dropping the old
+        # table, but only after copying data from the original column.
+        if rename_sql:
+            self.execute(rename_sql)
+
         # Delete the old table to make way for the new
         self.delete_model(model, handle_autom2m=False)
 
@@ -386,14 +397,26 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
                     model._meta.db_table, old_field, new_field, new_type
                 )
             )
-        # Alter by remaking table
-        self._remake_table(model, alter_fields=[(old_field, new_field)])
-        # Rebuild tables with FKs pointing to this field.
         old_collation = old_db_params.get("collation")
         new_collation = new_db_params.get("collation")
-        if new_field.unique and (
+        type_or_collation_changed = (
             old_type != new_type or old_collation != new_collation
+        )
+        rename_sql = None
+        if (
+            old_field.column != new_field.column
+            and old_field.unique
+            and new_field.unique
+            and not type_or_collation_changed
         ):
+            rename_sql = self._rename_field_sql(
+                model._meta.db_table, old_field, new_field, new_type
+            )
+        self._remake_table(
+            model, alter_fields=[(old_field, new_field)], rename_sql=rename_sql
+        )
+        # Rebuild tables with FKs pointing to this field.
+        if new_field.unique and type_or_collation_changed:
             related_models = {
                 rel.related_model
                 for _, rel in _related_non_m2m_objects(old_field, new_field)
